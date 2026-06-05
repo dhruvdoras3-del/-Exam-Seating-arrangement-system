@@ -1,6 +1,8 @@
 // Extract hooks from global React object loaded via CDN
 const { useState, useRef, useCallback, useEffect } = React;
 
+const API_BASE = window.location.protocol === 'file:' ? 'http://localhost:3000' : '';
+
 // Inline color constants used for inline styles in JS components
 const COLORS = {
   primary: "var(--primary)",
@@ -18,13 +20,56 @@ const COLORS = {
 // ─── Utility Helpers ────────────────────────────────────────────────────────
 
 function parseCSV(text) {
-  const lines = text.trim().split("\n").filter(l => l.trim());
-  if (!lines.length) return [];
-  const headers = lines[0].split(",").map(h => h.trim().replace(/"/g, "").toLowerCase().replace(/\s+/g, "_"));
-  return lines.slice(1).map(line => {
-    const vals = line.split(",").map(v => v.trim().replace(/"/g, ""));
+  const lines = [];
+  let currentLine = [];
+  let currentVal = '';
+  let inQuotes = false;
+  
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    const nextChar = text[i+1];
+    
+    if (char === '"') {
+      if (inQuotes && nextChar === '"') {
+        currentVal += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (char === ',' && !inQuotes) {
+      currentLine.push(currentVal.trim());
+      currentVal = '';
+    } else if ((char === '\n' || char === '\r') && !inQuotes) {
+      if (char === '\r' && nextChar === '\n') {
+        i++;
+      }
+      currentLine.push(currentVal.trim());
+      if (currentLine.length > 0 && currentLine.some(val => val !== '')) {
+        lines.push(currentLine);
+      }
+      currentLine = [];
+      currentVal = '';
+    } else {
+      currentVal += char;
+    }
+  }
+  
+  if (currentVal || currentLine.length > 0) {
+    currentLine.push(currentVal.trim());
+    if (currentLine.some(val => val !== '')) {
+      lines.push(currentLine);
+    }
+  }
+
+  if (lines.length === 0) return [];
+  
+  const headers = lines[0].map(h => h.toLowerCase().replace(/\s+/g, "_").replace(/"/g, ""));
+  
+  return lines.slice(1).map(row => {
     const obj = {};
-    headers.forEach((h, i) => { obj[h] = vals[i] || ""; });
+    headers.forEach((h, i) => {
+      obj[h] = row[i] || "";
+    });
     return obj;
   });
 }
@@ -33,19 +78,23 @@ function normalizeStudent(row) {
   const keys = Object.keys(row);
   const find = (...candidates) => {
     for (const c of candidates) {
-      const k = keys.find(k => k.includes(c));
+      const k = keys.find(k => {
+        const normalizedKey = k.toLowerCase().replace(/[^a-z0-9]/g, "");
+        const normalizedCand = c.toLowerCase().replace(/[^a-z0-9]/g, "");
+        return normalizedKey.includes(normalizedCand) || normalizedCand.includes(normalizedKey);
+      });
       if (k) return row[k] || "";
     }
     return "";
   };
   return {
-    bt_id: find("bt_id", "btid", "bt id", "id", "roll", "enrollment", "student_id"),
-    name: find("name", "student_name", "full_name", "sname"),
-    email: find("email", "mail"),
-    branch: find("branch", "dept", "department", "stream"),
-    semester: find("sem", "semester", "year"),
-    subject: find("subject", "course", "paper"),
-    phone: find("phone", "mobile", "contact"),
+    bt_id: find("bt_id", "btid", "roll", "enroll", "id", "reg", "urn", "usn", "code", "student_id", "number", "no"),
+    name: find("name", "full_name", "fullname", "student_name", "sname", "candidate"),
+    email: find("email", "mail", "email_id"),
+    branch: find("branch", "dept", "department", "stream", "field", "major"),
+    semester: find("sem", "semester", "year", "term"),
+    subject: find("subject", "course", "paper", "class"),
+    phone: find("phone", "mobile", "contact", "tel"),
   };
 }
 
@@ -53,18 +102,22 @@ function normalizeInvigilator(row) {
   const keys = Object.keys(row);
   const find = (...candidates) => {
     for (const c of candidates) {
-      const k = keys.find(k => k.includes(c));
+      const k = keys.find(k => {
+        const normalizedKey = k.toLowerCase().replace(/[^a-z0-9]/g, "");
+        const normalizedCand = c.toLowerCase().replace(/[^a-z0-9]/g, "");
+        return normalizedKey.includes(normalizedCand) || normalizedCand.includes(normalizedKey);
+      });
       if (k) return row[k] || "";
     }
     return "";
   };
   return {
-    id: find("id", "emp_id", "faculty_id", "invigilator_id"),
-    name: find("name", "faculty_name", "invigilator_name", "full_name"),
-    department: find("dept", "department", "branch"),
-    email: find("email", "mail"),
-    phone: find("phone", "mobile", "contact"),
-    designation: find("designation", "rank", "post", "position"),
+    id: find("id", "emp", "fac", "code", "staff", "invigilator_id", "number", "no"),
+    name: find("name", "faculty", "invigilator", "teacher", "full_name", "fullname", "staff_name"),
+    department: find("dept", "department", "branch", "stream"),
+    email: find("email", "mail", "email_id"),
+    phone: find("phone", "mobile", "contact", "tel"),
+    designation: find("designation", "rank", "post", "position", "role"),
   };
 }
 
@@ -475,19 +528,42 @@ function AdminDashboard({ data, onLogout }) {
   const [absentees, setAbsentees] = data.absentees;
   const [toast, setToast] = useState(null);
   const [showSeating, setShowSeating] = useState(false);
-  const [selectedExam, setSelectedExam] = useState(exams[0]?.id || "");
+  const [selectedExam, setSelectedExam] = useState("");
+
+  // Set selected exam when exams list loads
+  useEffect(() => {
+    if (exams && exams.length > 0 && !selectedExam) {
+      setSelectedExam(exams[0].id);
+    }
+  }, [exams]);
+
   const [newHall, setNewHall] = useState({ name: "", building: "", rows: 4, cols: 6, floor: "Ground Floor" });
   const [newExam, setNewExam] = useState({ subject: "", date: "", time: "10:00 AM", duration: "3 Hours", branch: "", semester: "" });
 
   const showToast = (msg, type = "success") => setToast({ msg, type });
 
-  const runAllocation = () => {
+  const runAllocation = async () => {
     if (!students.length) { showToast("No students loaded yet.", "error"); return; }
     const exam = exams.find(e => e.id === selectedExam);
     const relevant = exam ? students.filter(s => !s.branch || !exam.branch || s.branch === exam.branch) : students;
     const alloc = generateSeatingArrangement(relevant, halls, exam);
-    setAllocation(alloc);
-    showToast(`✅ Allocated ${relevant.length} students across ${alloc.length} halls`);
+    
+    try {
+      const res = await fetch(`${API_BASE}/api/allocation`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allocation: alloc, examId: selectedExam })
+      });
+      const resData = await res.json();
+      if (resData.success) {
+        setAllocation(alloc);
+        showToast(`✅ Allocated and saved ${relevant.length} students across ${alloc.length} halls`);
+      } else {
+        showToast(`❌ Error saving allocation: ${resData.message}`, 'error');
+      }
+    } catch (err) {
+      showToast(`❌ Connection error saving allocation`, 'error');
+    }
   };
 
   const exportCSV = (rows, filename) => {
@@ -501,20 +577,93 @@ function AdminDashboard({ data, onLogout }) {
     showToast("📥 Exported " + filename);
   };
 
-  const addHall = () => {
+  const addHall = async () => {
     if (!newHall.name || !newHall.building) { showToast("Fill hall name & building.", "error"); return; }
     const h = { ...newHall, id: "H" + Date.now(), capacity: newHall.rows * newHall.cols };
-    setHalls(prev => [...prev, h]);
-    setNewHall({ name: "", building: "", rows: 4, cols: 6, floor: "Ground Floor" });
-    showToast("Hall added: " + h.name);
+    try {
+      const res = await fetch(`${API_BASE}/api/halls`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(h)
+      });
+      const resData = await res.json();
+      if (resData.success) {
+        setHalls(prev => [...prev, resData.hall]);
+        setNewHall({ name: "", building: "", rows: 4, cols: 6, floor: "Ground Floor" });
+        showToast("Hall added to database: " + resData.hall.name);
+      } else {
+        showToast(`❌ Error adding hall: ${resData.message}`, 'error');
+      }
+    } catch (err) {
+      showToast(`❌ Connection error adding hall`, 'error');
+    }
   };
 
-  const addExam = () => {
+  const addExam = async () => {
     if (!newExam.subject || !newExam.date) { showToast("Fill subject & date.", "error"); return; }
     const e = { ...newExam, id: "E" + Date.now() };
-    setExams(prev => [...prev, e]);
-    setNewExam({ subject: "", date: "", time: "10:00 AM", duration: "3 Hours", branch: "", semester: "" });
-    showToast("Exam added: " + e.subject);
+    try {
+      const res = await fetch(`${API_BASE}/api/exams`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(e)
+      });
+      const resData = await res.json();
+      if (resData.success) {
+        setExams(prev => [...prev, resData.exam]);
+        setNewExam({ subject: "", date: "", time: "10:00 AM", duration: "3 Hours", branch: "", semester: "" });
+        showToast("Exam scheduled and saved: " + resData.exam.subject);
+      } else {
+        showToast(`❌ Error scheduling exam: ${resData.message}`, 'error');
+      }
+    } catch (err) {
+      showToast(`❌ Connection error scheduling exam`, 'error');
+    }
+  };
+
+  const resetDatabase = async () => {
+    if (!confirm("Are you sure you want to reset the database to demo data? This will overwrite all current changes.")) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/reset`, { method: 'POST' });
+      const resData = await res.json();
+      if (resData.success) {
+        const refreshRes = await fetch(`${API_BASE}/api/data`);
+        const refreshData = await refreshRes.json();
+        if (refreshData.success) {
+          setStudents(refreshData.students || []);
+          setInvigilators(refreshData.invigilators || []);
+          setHalls(refreshData.halls || []);
+          setExams(refreshData.exams || []);
+          setAllocation(refreshData.allocation || []);
+          setAbsentees(refreshData.absentees || []);
+          showToast("✅ Database reset to default demo data");
+        }
+      } else {
+        showToast(`❌ Error resetting database: ${resData.message}`, 'error');
+      }
+    } catch (err) {
+      showToast("❌ Connection error resetting database", "error");
+    }
+  };
+
+  const toggleAbsentee = async (studentId) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/absentees/toggle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ student_id: studentId })
+      });
+      const resData = await res.json();
+      if (resData.success) {
+        setAbsentees(resData.absentees);
+        const absent = resData.absentees.includes(studentId);
+        showToast(absent ? `❌ Marked student ${studentId} as Absent` : `✓ Marked student ${studentId} as Present`);
+      } else {
+        showToast(`❌ Error updating absentee status: ${resData.message}`, 'error');
+      }
+    } catch (err) {
+      showToast(`❌ Connection error updating absentee status`, 'error');
+    }
   };
 
   const allStudentsFlat = allocation.flatMap(a => a.students);
@@ -653,16 +802,32 @@ function AdminDashboard({ data, onLogout }) {
                     label="Upload Student File"
                     hint="columns: bt_id, name, email, branch, semester"
                     type="student"
-                    onUpload={(rows, fname) => {
-                      setStudents(rows);
-                      showToast(`✅ Loaded ${rows.length} students from ${fname}`);
+                    onUpload={async (rows, fname) => {
+                      try {
+                        const res = await fetch(`${API_BASE}/api/students`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify(rows)
+                        });
+                        const resData = await res.json();
+                        if (resData.success) {
+                          setStudents(rows);
+                          setAllocation([]);
+                          setAbsentees([]);
+                          showToast(`✅ Loaded ${rows.length} students and synced to database!`);
+                        } else {
+                          showToast(`❌ Error saving students: ${resData.message}`, 'error');
+                        }
+                      } catch (err) {
+                        showToast(`❌ Connection error saving students`, 'error');
+                      }
                     }}
                   />
                   {students.length > 0 && (
                     <div style={{ marginTop: 16 }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
                         <span className="badge badge-green">✓ {students.length} students loaded</span>
-                        <button className="btn btn-ghost btn-sm" onClick={() => setStudents(DEMO_STUDENTS)}>Reset to Demo</button>
+                        <button className="btn btn-ghost btn-sm" onClick={resetDatabase}>Reset DB to Demo</button>
                       </div>
                       <div className="table-wrap" style={{ maxHeight: 200, overflowY: "auto" }}>
                         <table>
@@ -690,9 +855,23 @@ function AdminDashboard({ data, onLogout }) {
                     label="Upload Invigilator File"
                     hint="columns: id, name, department, designation, email"
                     type="invigilator"
-                    onUpload={(rows, fname) => {
-                      setInvigilators(rows);
-                      showToast(`✅ Loaded ${rows.length} invigilators from ${fname}`);
+                    onUpload={async (rows, fname) => {
+                      try {
+                        const res = await fetch(`${API_BASE}/api/invigilators`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify(rows)
+                        });
+                        const resData = await res.json();
+                        if (resData.success) {
+                          setInvigilators(rows);
+                          showToast(`✅ Loaded ${rows.length} invigilators and synced to database!`);
+                        } else {
+                          showToast(`❌ Error saving invigilators: ${resData.message}`, 'error');
+                        }
+                      } catch (err) {
+                        showToast(`❌ Connection error saving invigilators`, 'error');
+                      }
                     }}
                   />
                   {invigilators.length > 0 && (
@@ -778,7 +957,21 @@ function AdminDashboard({ data, onLogout }) {
                       <div style={{ marginTop: 10, background: "#ebe7e0", borderRadius: 99, height: 6 }}>
                         <div style={{ width: Math.round((used / h.capacity) * 100) + "%", background: COLORS.accent, height: "100%", borderRadius: 99 }}></div>
                       </div>
-                      <button className="btn btn-ghost btn-sm" style={{ width: "100%", marginTop: 12 }} onClick={() => { setHalls(prev => prev.filter(x => x.id !== h.id)); showToast("Hall removed: " + h.name); }}>
+                      <button className="btn btn-ghost btn-sm" style={{ width: "100%", marginTop: 12 }} onClick={async () => {
+                        try {
+                          const res = await fetch(`${API_BASE}/api/halls/${h.id}`, { method: 'DELETE' });
+                          const resData = await res.json();
+                          if (resData.success) {
+                            setHalls(prev => prev.filter(x => x.id !== h.id));
+                            setAllocation(prev => prev.filter(a => a.hall.id !== h.id));
+                            showToast("Hall removed: " + h.name);
+                          } else {
+                            showToast(`❌ Error removing hall: ${resData.message}`, 'error');
+                          }
+                        } catch (err) {
+                          showToast(`❌ Connection error removing hall`, 'error');
+                        }
+                      }}>
                         🗑️ Remove Hall
                       </button>
                     </div>
@@ -827,7 +1020,21 @@ function AdminDashboard({ data, onLogout }) {
                         <div style={{ fontWeight: 700, fontSize: 15 }}>{e.subject}</div>
                         <div style={{ fontSize: 12, color: COLORS.muted, marginTop: 3 }}>{e.branch} · Semester {e.semester}</div>
                       </div>
-                      <button style={{ background: "none", border: "none", color: COLORS.danger, cursor: "pointer", fontSize: 16 }} onClick={() => setExams(prev => prev.filter(x => x.id !== e.id))}>✕</button>
+                      <button style={{ background: "none", border: "none", color: COLORS.danger, cursor: "pointer", fontSize: 16 }} onClick={async () => {
+                        try {
+                          const res = await fetch(`${API_BASE}/api/exams/${e.id}`, { method: 'DELETE' });
+                          const resData = await res.json();
+                          if (resData.success) {
+                            setExams(prev => prev.filter(x => x.id !== e.id));
+                            setAllocation(prev => prev.filter(a => a.students.every(s => s.examId !== e.id)));
+                            showToast("Exam removed: " + e.subject);
+                          } else {
+                            showToast(`❌ Error removing exam: ${resData.message}`, 'error');
+                          }
+                        } catch (err) {
+                          showToast(`❌ Connection error removing exam`, 'error');
+                        }
+                      }}>✕</button>
                     </div>
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginTop: 12, fontSize: 12 }}>
                       <div><div style={{ color: COLORS.muted, fontSize: 10, textTransform: "uppercase", fontWeight: 700 }}>Date</div><div style={{ fontWeight: 600 }}>{e.date}</div></div>
@@ -1006,7 +1213,7 @@ function AdminDashboard({ data, onLogout }) {
                         {allStudentsFlat.map(s => {
                           const absent = absentees.includes(s.bt_id);
                           return (
-                            <tr key={s.bt_id} style={{ cursor: "pointer" }} onClick={() => setAbsentees(prev => absent ? prev.filter(id => id !== s.bt_id) : [...prev, s.bt_id])}>
+                            <tr key={s.bt_id} style={{ cursor: "pointer" }} onClick={() => toggleAbsentee(s.bt_id)}>
                               <td>{s.hall}</td>
                               <td><span className="badge badge-blue">{s.seat}</span></td>
                               <td style={{ fontWeight: 700 }}>{s.bt_id}</td>
@@ -1405,12 +1612,37 @@ function App() {
   const [loggedIn, setLoggedIn] = useState(null);
   const [currentUser, setCurrentUser] = useState(null);
 
-  const [students, setStudents] = useState(DEMO_STUDENTS);
-  const [invigilators, setInvigilators] = useState(DEMO_INVIGILATORS);
-  const [halls, setHalls] = useState(DEMO_HALLS);
-  const [exams, setExams] = useState(DEMO_EXAMS);
+  const [students, setStudents] = useState([]);
+  const [invigilators, setInvigilators] = useState([]);
+  const [halls, setHalls] = useState([]);
+  const [exams, setExams] = useState([]);
   const [allocation, setAllocation] = useState([]);
   const [absentees, setAbsentees] = useState([]);
+  const [dbLoading, setDbLoading] = useState(true);
+  const [dbError, setDbError] = useState(null);
+
+  useEffect(() => {
+    fetch(`${API_BASE}/api/data`)
+      .then(res => res.json())
+      .then(data => {
+        if (data.success) {
+          setStudents(data.students || []);
+          setInvigilators(data.invigilators || []);
+          setHalls(data.halls || []);
+          setExams(data.exams || []);
+          setAllocation(data.allocation || []);
+          setAbsentees(data.absentees || []);
+        } else {
+          setDbError(data.message || "Failed to load database data");
+        }
+        setDbLoading(false);
+      })
+      .catch(err => {
+        console.error("Database connection error:", err);
+        setDbError("Unable to connect to the backend server. Running in offline fallback mode.");
+        setDbLoading(false);
+      });
+  }, []);
 
   const data = {
     students: [students, setStudents],
@@ -1431,8 +1663,46 @@ function App() {
     setCurrentUser(null);
   };
 
+  if (dbLoading) {
+    return (
+      <div style={{
+        minHeight: "100vh",
+        background: "var(--bg)",
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "center",
+        color: "var(--primary)"
+      }}>
+        <div style={{
+          fontSize: 40,
+          animation: "spin 2s linear infinite",
+          marginBottom: 16
+        }}>⏳</div>
+        <h2 style={{ fontFamily: "'Playfair Display', serif" }}>Connecting to ExamSeat Database...</h2>
+        <p style={{ color: "var(--muted)", marginTop: 8 }}>Preparing modern exam seating portal</p>
+        <style dangerouslySetInnerHTML={{__html: `
+          @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        `}} />
+      </div>
+    );
+  }
+
   return (
     <React.Fragment>
+      {dbError && (
+        <div style={{
+          background: "#fee2e2",
+          color: "var(--danger)",
+          textAlign: "center",
+          padding: "8px 16px",
+          fontSize: 13,
+          fontWeight: 600,
+          borderBottom: "1px solid #fca5a5"
+        }}>
+          ⚠️ {dbError}
+        </div>
+      )}
       {!loggedIn && <LoginPage onLogin={handleLogin} students={students} />}
       {loggedIn === "admin" && <AdminDashboard data={data} onLogout={handleLogout} />}
       {loggedIn === "student" && <StudentDashboard student={currentUser} exams={exams} allocation={allocation} onLogout={handleLogout} />}
