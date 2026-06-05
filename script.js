@@ -1,7 +1,8 @@
 // Extract hooks from global React object loaded via CDN
 const { useState, useRef, useCallback, useEffect } = React;
 
-const API_BASE = window.location.protocol === 'file:' ? 'http://localhost:3000' : '';
+const API_BASE = localStorage.getItem('EXAMSEAT_API_BASE') || 
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' ? '' : 'http://localhost:3000');
 
 // Inline color constants used for inline styles in JS components
 const COLORS = {
@@ -1695,12 +1696,48 @@ function App() {
           background: "#fee2e2",
           color: "var(--danger)",
           textAlign: "center",
-          padding: "8px 16px",
+          padding: "12px 16px",
           fontSize: 13,
           fontWeight: 600,
-          borderBottom: "1px solid #fca5a5"
+          borderBottom: "1px solid #fca5a5",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          gap: "8px"
         }}>
-          ⚠️ {dbError}
+          <div>⚠️ {dbError}</div>
+          <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", justifyContent: "center" }}>
+            <span style={{ fontSize: "11px", color: "var(--muted)", fontWeight: "bold", textTransform: "uppercase" }}>Backend Server URL:</span>
+            <input 
+              id="backend-url-input"
+              className="form-input" 
+              style={{ width: "240px", padding: "4px 8px", fontSize: "12px", height: "26px", display: "inline-block", background: "#fff", border: "1.5px solid var(--border)" }} 
+              defaultValue={localStorage.getItem('EXAMSEAT_API_BASE') || (window.location.protocol === 'file:' ? 'http://localhost:3000' : window.location.origin)} 
+            />
+            <button 
+              className="btn btn-primary btn-sm" 
+              style={{ padding: "4px 10px", height: "26px", fontSize: "11px", display: "inline-flex", alignItems: "center" }}
+              onClick={() => {
+                const val = document.getElementById('backend-url-input').value;
+                localStorage.setItem('EXAMSEAT_API_BASE', val.trim());
+                window.location.reload();
+              }}
+            >
+              Connect & Retry
+            </button>
+            {localStorage.getItem('EXAMSEAT_API_BASE') && (
+              <button 
+                className="btn btn-ghost btn-sm" 
+                style={{ padding: "4px 10px", height: "26px", fontSize: "11px", display: "inline-flex", alignItems: "center", background: "#fff" }}
+                onClick={() => {
+                  localStorage.removeItem('EXAMSEAT_API_BASE');
+                  window.location.reload();
+                }}
+              >
+                Reset to Default
+              </button>
+            )}
+          </div>
         </div>
       )}
       {!loggedIn && <LoginPage onLogin={handleLogin} students={students} />}
