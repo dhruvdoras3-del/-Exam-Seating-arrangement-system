@@ -1613,10 +1613,10 @@ function App() {
   const [loggedIn, setLoggedIn] = useState(null);
   const [currentUser, setCurrentUser] = useState(null);
 
-  const [students, setStudents] = useState([]);
-  const [invigilators, setInvigilators] = useState([]);
-  const [halls, setHalls] = useState([]);
-  const [exams, setExams] = useState([]);
+  const [students, setStudents] = useState(DEMO_STUDENTS);
+  const [invigilators, setInvigilators] = useState(DEMO_INVIGILATORS);
+  const [halls, setHalls] = useState(DEMO_HALLS);
+  const [exams, setExams] = useState(DEMO_EXAMS);
   const [allocation, setAllocation] = useState([]);
   const [absentees, setAbsentees] = useState([]);
   const [dbLoading, setDbLoading] = useState(true);
@@ -1640,7 +1640,7 @@ function App() {
       })
       .catch(err => {
         console.error("Database connection error:", err);
-        setDbError("Unable to connect to the backend server. Running in offline fallback mode.");
+        setDbError("Unable to connect to the backend database. Running in offline preview mode (changes will not be saved).");
         setDbLoading(false);
       });
   }, []);
